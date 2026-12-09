@@ -6,7 +6,7 @@ import contextlib
 import logging
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, GRACE_PERIOD_DAYS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +41,16 @@ class HomeMaintenanceTask:
     track_history: bool = False
     completion_history: list[str] = field(default_factory=list)
     active_months: list[int] = field(default_factory=list)  # 1-12; empty = year-round
+    # Forces "overdue" status on a never-performed task, bypassing the
+    # indefinite "due" state below. Set by the mark_overdue service.
+    force_overdue: bool = False
+
+
+def is_in_season(task: HomeMaintenanceTask) -> bool:
+    """Return True if the task is currently within its active months."""
+    if not task.active_months:
+        return True
+    return dt_util.now().month in task.active_months
 
 
 def calculate_next_due(task: HomeMaintenanceTask) -> date | None:
@@ -65,6 +75,33 @@ def calculate_next_due(task: HomeMaintenanceTask) -> date | None:
             return shifted_date
 
     return None
+
+
+def calculate_task_state(task: HomeMaintenanceTask) -> str:
+    """Return the task's current status: "ok", "due", "overdue", or "out_of_season".
+
+    "due" is a one-day grace period a task enters on its due date, before it
+    counts as fully "overdue". A task that has never been performed has no
+    due date to grace off of, so it stays "due" indefinitely until it's
+    completed once -- unless force_overdue is set (see the mark_overdue
+    service), which reports it as "overdue" right away.
+    """
+    if not is_in_season(task):
+        return "out_of_season"
+
+    if task.last_performed is None:
+        return "overdue" if task.force_overdue else "due"
+
+    next_due = calculate_next_due(task)
+    if next_due is None:
+        return "overdue"
+
+    today = dt_util.now().date()
+    if today < next_due:
+        return "ok"
+    if today < next_due + timedelta(days=GRACE_PERIOD_DAYS):
+        return "due"
+    return "overdue"
 
 
 class TaskStore:
@@ -158,6 +195,7 @@ class TaskStore:
         if task is None:
             return None
         task.last_performed = dt_util.now().strftime("%Y-%m-%d")
+        task.force_overdue = False
         if task.track_history:
             task.completion_history.append(dt_util.now().isoformat())
             if self.max_completion_history > 0 and len(task.completion_history) > self.max_completion_history:

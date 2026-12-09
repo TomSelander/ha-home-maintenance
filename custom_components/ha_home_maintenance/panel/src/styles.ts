@@ -108,6 +108,11 @@ export const sharedStyles = css`
     color: var(--label-badge-yellow, #ff9800);
   }
 
+  .status-due {
+    background: rgba(255, 152, 0, 0.12);
+    color: var(--label-badge-red, #f44336);
+  }
+
   .status-overdue {
     background: rgba(244, 67, 54, 0.12);
     color: var(--label-badge-red, #f44336);

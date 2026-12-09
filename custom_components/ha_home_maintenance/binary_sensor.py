@@ -25,7 +25,13 @@ from .const import (
     VERSION,
 )
 from .localize import localize
-from .store import HomeMaintenanceTask, TaskStore, calculate_next_due
+from .store import (
+    HomeMaintenanceTask,
+    TaskStore,
+    calculate_next_due,
+    calculate_task_state,
+    is_in_season,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -108,7 +114,7 @@ class HomeMaintenanceSensor(BinarySensorEntity):
         self._attr_unique_id = f"{DOMAIN}_{task.id}"
         self._attr_name = task.title
         self._attr_icon = task.icon
-        self._was_overdue: bool = False
+        self._prev_state: str = "ok"
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -122,29 +128,11 @@ class HomeMaintenanceSensor(BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        """Return True if the task is overdue."""
+        """Return True if the task is overdue (past its one-day grace period)."""
         task = self._store.get_task(self._task_id)
         if task is None:
             return True
-        return self._task_is_overdue(task)
-
-    @classmethod
-    def _task_is_overdue(cls, task: HomeMaintenanceTask) -> bool:
-        """Return True if the given task is currently overdue."""
-        if not cls._is_in_season(task):
-            return False  # Out of season tasks never report overdue
-        if task.last_performed is None:
-            return True  # Never performed = overdue
-
-        next_due = calculate_next_due(task)
-        if next_due is None:
-            _LOGGER.warning(
-                "Invalid last_performed date '%s' for task '%s'",
-                task.last_performed,
-                task.title,
-            )
-            return True
-        return dt_util.now().date() >= next_due
+        return calculate_task_state(task) == "overdue"
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -160,6 +148,7 @@ class HomeMaintenanceSensor(BinarySensorEntity):
             "last_performed": task.last_performed,
             "next_due": next_due.isoformat() if next_due else None,
             "days_until_due": (next_due - dt_util.now().date()).days if next_due else None,
+            "status": calculate_task_state(task),
             "interval": f"{task.interval_value} {task.interval_type}",
             "icon": task.icon,
             "tag_id": task.tag_id,
@@ -168,7 +157,7 @@ class HomeMaintenanceSensor(BinarySensorEntity):
             "last_completed": task.completion_history[-1] if task.track_history and task.completion_history else None,
             "labels": task.labels,
             "active_months": task.active_months,
-            "in_season": self._is_in_season(task),
+            "in_season": is_in_season(task),
         }
 
     @property
@@ -178,7 +167,8 @@ class HomeMaintenanceSensor(BinarySensorEntity):
 
     async def async_added_to_hass(self) -> None:
         """Register event listener when entity is added."""
-        self._was_overdue = self.is_on
+        task = self._store.get_task(self._task_id)
+        self._prev_state = calculate_task_state(task) if task is not None else "overdue"
         self.async_on_remove(
             self.hass.bus.async_listen(
                 f"{DOMAIN}_tasks_updated", self._handle_update
@@ -201,44 +191,63 @@ class HomeMaintenanceSensor(BinarySensorEntity):
         await self._refresh_and_notify()
 
     async def _refresh_and_notify(self) -> None:
-        is_overdue = self.is_on
         task = self._store.get_task(self._task_id)
+        state = calculate_task_state(task) if task is not None else "overdue"
+        due_notification_id = f"{DOMAIN}_{self._task_id}_due"
+        overdue_notification_id = f"{DOMAIN}_{self._task_id}_overdue"
+
         if (
-            is_overdue
-            and not self._was_overdue
+            state == "due"
+            and self._prev_state not in ("due", "overdue")
             and task is not None
             and task.notify_when_overdue
         ):
+            # Entering the one-day grace period: a single "to do" reminder,
+            # not yet the overdue one.
             await self.hass.services.async_call(
                 "persistent_notification",
                 "create",
                 {
-                    "title": localize(self.hass, "notification_overdue_title"),
+                    "title": localize(self.hass, "notification_due_title"),
                     "message": localize(
-                        self.hass, "notification_overdue_message", title=task.title
+                        self.hass, "notification_due_message", title=task.title
                     ),
-                    "notification_id": f"{DOMAIN}_{self._task_id}_overdue",
+                    "notification_id": due_notification_id,
                 },
             )
-        elif not is_overdue and self._was_overdue:
+        elif state == "overdue" and self._prev_state != "overdue":
+            # Grace period elapsed: swap the "to do" reminder for a single
+            # "overdue" one -- never re-fired on later ticks.
             await self.hass.services.async_call(
                 "persistent_notification",
                 "dismiss",
-                {"notification_id": f"{DOMAIN}_{self._task_id}_overdue"},
+                {"notification_id": due_notification_id},
             )
-        self._was_overdue = is_overdue
+            if task is not None and task.notify_when_overdue:
+                await self.hass.services.async_call(
+                    "persistent_notification",
+                    "create",
+                    {
+                        "title": localize(self.hass, "notification_overdue_title"),
+                        "message": localize(
+                            self.hass, "notification_overdue_message", title=task.title
+                        ),
+                        "notification_id": overdue_notification_id,
+                    },
+                )
+        elif state in ("ok", "out_of_season") and self._prev_state in ("due", "overdue"):
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "dismiss",
+                {"notification_id": due_notification_id},
+            )
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "dismiss",
+                {"notification_id": overdue_notification_id},
+            )
+        self._prev_state = state
         self.async_write_ha_state()
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _is_in_season(task: HomeMaintenanceTask) -> bool:
-        """Return True if the task is currently within its active months."""
-        if not task.active_months:
-            return True
-        return dt_util.now().month in task.active_months
 
 
 class HomeMaintenanceAnyOverdueSensor(BinarySensorEntity):
@@ -315,5 +324,5 @@ class HomeMaintenanceAnyOverdueSensor(BinarySensorEntity):
         return [
             task
             for task in self._store.get_all_tasks()
-            if HomeMaintenanceSensor._task_is_overdue(task)
+            if calculate_task_state(task) == "overdue"
         ]

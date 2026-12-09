@@ -7,6 +7,7 @@ import { localize } from "../../localize/localize";
 
 type SortColumn = "title" | "interval" | "last_performed" | "next_due" | "labels" | "status";
 type SortDirection = "asc" | "desc";
+type TaskStatus = "overdue" | "due" | "due_soon" | "ok" | "out_of_season";
 
 const SORT_STORAGE_KEY = "ha_home_maintenance_sort";
 
@@ -233,8 +234,8 @@ export class TaskListView extends LitElement {
           break;
         }
         case "status": {
-          const order = { overdue: 0, due_soon: 1, ok: 2, out_of_season: 3 };
-          cmp = (order[this._getStatus(a)] ?? 3) - (order[this._getStatus(b)] ?? 3);
+          const order = { overdue: 0, due: 1, due_soon: 2, ok: 3, out_of_season: 4 };
+          cmp = (order[this._getStatus(a)] ?? 4) - (order[this._getStatus(b)] ?? 4);
           break;
         }
       }
@@ -273,30 +274,49 @@ export class TaskListView extends LitElement {
     return task.active_months.includes(currentMonth);
   }
 
-  private _getStatus(task: Task): "overdue" | "due_soon" | "ok" | "out_of_season" {
+  // A task stays "due" (grace period) for this many calendar days on and
+  // after its due date before it counts as fully "overdue". Mirrors
+  // GRACE_PERIOD_DAYS in const.py / store.py.
+  private static readonly GRACE_PERIOD_DAYS = 1;
+
+  private _startOfToday(): number {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  }
+
+  private _getStatus(task: Task): TaskStatus {
     if (!this._isInSeason(task)) {
       return "out_of_season";
     }
+
+    // A never-performed task has no due date to grace off of, so it stays
+    // "due" indefinitely until completed once, unless force_overdue was
+    // set (e.g. via the mark_overdue service).
     if (!task.last_performed) {
-      return "overdue";
+      return task.force_overdue ? "overdue" : "due";
     }
-    const now = Date.now();
+
+    const oneDay = 24 * 60 * 60 * 1000;
+    const graceMs = TaskListView.GRACE_PERIOD_DAYS * oneDay;
+    const startOfToday = this._startOfToday();
     const dueTs = this._getNextDueTimestamp(task);
-    if (dueTs <= now) {
-      return "overdue";
+    if (startOfToday < dueTs) {
+      const sevenDays = 7 * oneDay;
+      return dueTs - startOfToday <= sevenDays ? "due_soon" : "ok";
     }
-    const sevenDays = 7 * 24 * 60 * 60 * 1000;
-    if (dueTs - now <= sevenDays) {
-      return "due_soon";
+    if (startOfToday < dueTs + graceMs) {
+      return "due";
     }
-    return "ok";
+    return "overdue";
   }
 
-  private _getStatusLabel(status: "overdue" | "due_soon" | "ok" | "out_of_season"): string {
+  private _getStatusLabel(status: TaskStatus): string {
     const lang = this.hass?.language;
     switch (status) {
       case "overdue":
         return localize("overdue", lang);
+      case "due":
+        return localize("due", lang);
       case "due_soon":
         return localize("due_soon", lang);
       case "ok":
@@ -306,10 +326,12 @@ export class TaskListView extends LitElement {
     }
   }
 
-  private _getStatusClass(status: "overdue" | "due_soon" | "ok" | "out_of_season"): string {
+  private _getStatusClass(status: TaskStatus): string {
     switch (status) {
       case "overdue":
         return "status-overdue";
+      case "due":
+        return "status-due";
       case "due_soon":
         return "status-due-soon";
       case "ok":

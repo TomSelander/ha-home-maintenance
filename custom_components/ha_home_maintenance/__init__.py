@@ -176,9 +176,13 @@ def _register_services(hass: HomeAssistant, store: TaskStore) -> None:
 
     async def handle_mark_overdue(call: ServiceCall) -> None:
         try:
+            # force_overdue reports the task as overdue right away, rather
+            # than the indefinite "due" status a never-performed task
+            # otherwise stays in -- this service is documented to force
+            # overdue status immediately (e.g. from a fault sensor).
             for task_id in _resolve_task_ids(hass, call):
                 await store.async_update_task(
-                    task_id, {"last_performed": None}
+                    task_id, {"last_performed": None, "force_overdue": True}
                 )
         except Exception:
             _LOGGER.exception("Error marking task overdue")
