@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "ha_home_maintenance"
 NAME = "Home Maintenance Pro"
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 
 # Panel constants
 PANEL_URL = "/api/panel_custom/ha_home_maintenance"
@@ -26,6 +26,10 @@ DEFAULT_CREATE_AGGREGATE_SENSOR = True
 INTERVAL_DAYS = "days"
 INTERVAL_WEEKS = "weeks"
 INTERVAL_MONTHS = "months"
+
+# A task stays in the "due" grace status for this many days, starting on its
+# due date, before it flips to "overdue".
+GRACE_PERIOD_DAYS = 1
 
 # Service constants
 SERVICE_RESET_LAST_PERFORMED = "reset_last_performed"

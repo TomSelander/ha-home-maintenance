@@ -15,6 +15,7 @@ export interface Task {
   completion_history: string[];
   active_months: number[];
   next_due: string | null;
+  force_overdue: boolean;
 }
 
 export interface TaskTemplate {

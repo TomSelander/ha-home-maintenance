@@ -8,12 +8,12 @@ Track recurring home maintenance tasks with a beautiful sidebar panel built righ
 
 - **Template library & CSV import/export** — 90+ pre-built tasks covering HVAC, plumbing, electrical, exterior, and more; bulk-import or export your own via CSV
 - **Search, filter & labels** — filter tasks by title/description or by Home Assistant labels with clickable chips
-- **Overdue notifications** — optional per-task persistent notification when a task becomes overdue
+- **Overdue notifications with a grace period** — a task gets a one-day "To Do" grace period on its due date before it counts as overdue; an optional persistent notification follows the same two stages
 - **Seasonal tasks** — restrict a task to specific active months (e.g. spring/summer lawn care) instead of flagging it overdue year-round
 - **Completion history** — opt-in per-task log of every completion, with an optional cap on how many entries to keep
 - **NFC tag support** — scan a tag to mark a task complete instantly
 - **Automation-friendly** — a binary sensor and complete-button per task, a global "any overdue" sensor, and `create_task`/`complete_task`/`mark_overdue` services
-- **Localized, configurable panel** — sidebar UI follows your Home Assistant profile language (English/German, falling back to English), with a configurable title and optional admin-only access
+- **Localized, configurable panel** — sidebar UI follows your Home Assistant profile language (English/French/German, falling back to English), with a configurable title and optional admin-only access
 
 ---
 
@@ -151,7 +151,14 @@ Drain Furnace Trap,Annual drainage of condensation trap,365,days,2025-01-20,mdi:
 
 ### Overdue Notifications
 
-Each task has a **Notify when overdue** toggle on the create/edit form. When enabled, a persistent notification is created in Home Assistant as soon as the task transitions to overdue status. The notification is automatically deduplicated per task so you only see one at a time.
+Each task has a **Notify when overdue** toggle on the create/edit form. When enabled, a task that reaches its due date gets a one-day grace period shown as **To Do** before it counts as fully overdue. A task that has never been completed at all stays **To Do** indefinitely — with no due date to grace off of, it doesn't age into overdue on its own; it only becomes overdue once completed at least once and then missing its next due date, or if forced via the `mark_overdue` service. Home Assistant reflects the due date case with two notifications, never more than one active at a time:
+
+1. On the due date, a **Maintenance Due** notification is created.
+2. If the task still isn't done the next day, that notification is replaced by a single **Maintenance Overdue** one — it isn't repeated on later days.
+
+Completing the task (or the task leaving season) dismisses whichever of the two is showing.
+
+**Notification language:** persistent notifications are shared by every user and created by a background timer, so they can't follow an individual user's profile language. They use Home Assistant's instance-wide language instead (**Settings → System → General → Language**), falling back to English when no translation exists. The panel UI, by contrast, follows each user's own profile language.
 
 ### Completion History
 
@@ -168,6 +175,7 @@ Every task binary sensor exposes the following attributes for use in automations
 | `last_performed` | string \| null | ISO date of the last completion (`null` if never performed) |
 | `next_due` | string | ISO date when the task is next due |
 | `days_until_due` | integer \| null | Days until next due (`0` = due today, negative = overdue, `null` if never performed) |
+| `status` | string | `ok`, `due` (in its grace period, or never performed), `overdue`, or `out_of_season` |
 | `interval` | string | Repeat interval, e.g. `12 months` |
 | `icon` | string | MDI icon name, e.g. `mdi:wrench` |
 | `tag_id` | string \| null | NFC tag ID linked to the task (`null` if none) |
@@ -226,9 +234,9 @@ Because it's a standard `button` entity, `button.press` can also be called from 
 
 ## Automations
 
-Each task exposes a `binary_sensor` entity with a name derived from the task. The sensor is `on` when the task is overdue and `off` when it is current.
+Each task exposes a `binary_sensor` entity with a name derived from the task. The sensor is `on` when the task is fully overdue and `off` while it is current or still within its one-day **To Do** grace period (see the `status` attribute above for the finer-grained state).
 
-A global sensor `binary_sensor.home_maintenance_any_overdue` is `on` whenever at least one task is overdue.
+A global sensor `binary_sensor.home_maintenance_any_overdue` is `on` whenever at least one task is fully overdue.
 
 ### Example Automation
 
